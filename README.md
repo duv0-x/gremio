@@ -85,7 +85,7 @@ sudo -u gremio GREMIO_DATA_DIR=/gremio/data /gremio/gremio admin init --username
 sudo systemctl enable --now gremio gremio-update.timer
 ```
 
-`gremio-update` instala la última release cada 5 minutos, con verificación del checksum, respaldo del binario y la base, y rollback si `/readyz` no responde. Para fijar la versión estilo GitOps, define `GREMIO_VERSION_URL` en `/gremio/gremio-update.env`. Debe apuntar a un archivo con el tag, p. ej. el `gremio.version` del repo de tu instancia.
+`gremio-update` instala la última release cada 5 minutos, con verificación del checksum, respaldo del binario y la base (con su `-wal`), y rollback si `/readyz` no responde. Un tag que hizo rollback queda en `/gremio/.failed` y no se reintenta hasta que cambie la versión; para reintentarlo, borra ese archivo. Para fijar la versión estilo GitOps, define `GREMIO_VERSION_URL` en `/gremio/gremio-update.env`. Debe apuntar a un archivo con el tag, p. ej. el `gremio.version` del repo de tu instancia.
 
 ## Correr con Docker
 

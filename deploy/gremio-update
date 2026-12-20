@@ -33,6 +33,12 @@ if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   exit 1
 fi
 [ "$tag" = "$current" ] && exit 0
+# Una versión que ya hizo rollback no se reintenta en cada pasada del timer (un corte de servicio por
+# ciclo): se espera a que cambie la versión fijada o la última release.
+if [ "$tag" = "$(cat "$DIR/.failed" 2>/dev/null || true)" ]; then
+  echo "$tag ya falló antes; se omite hasta que cambie la versión (para reintentarla: rm $DIR/.failed)" >&2
+  exit 0
+fi
 
 echo "actualizando ${current:-<ninguna>} -> $tag"
 tmp=$(mktemp -d)
@@ -43,6 +49,11 @@ curl -fsSL -o "$tmp/checksums.txt" "https://github.com/$REPO/releases/download/$
 (cd "$tmp" && sha256sum -c --ignore-missing checksums.txt)
 mkdir "$tmp/new"
 tar -xzf "$tmp/$file" -C "$tmp/new"
+# Se comprueba antes de detener el servicio: con un archivo inesperado, la versión actual sigue en pie.
+if [ ! -s "$tmp/new/gremio" ]; then
+  echo "el archivo de $tag no trae el binario gremio" >&2
+  exit 1
+fi
 
 wait_ready() {
   for _ in $(seq 1 "$READY_TRIES"); do
@@ -53,16 +64,22 @@ wait_ready() {
 }
 
 systemctl stop gremio
-# Con el servicio detenido, la base queda consistente con el binario que se reemplaza.
+# Si algo falla a partir de aquí (disco lleno…), el servicio no queda detenido.
+trap 'systemctl start gremio' ERR
+# Con el servicio detenido, la base queda consistente con el binario que se reemplaza. Su -wal se copia
+# por si el proceso anterior murió sin volcarlo (SIGKILL, OOM). El -shm no: es el índice del -wal y
+# SQLite lo reconstruye al abrir la base.
 rm -rf "$PREV"
 mkdir -p "$PREV"
 [ -f "$DIR/gremio" ] && cp -a "$DIR/gremio" "$PREV/"
 [ -f "$DB" ] && cp -a "$DB" "$PREV/"
+[ -f "$DB-wal" ] && cp -a "$DB-wal" "$PREV/"
 install -m 0755 -o root -g root "$tmp/new/gremio" "$DIR/gremio"
 systemctl start gremio
 
 if wait_ready; then
   echo "$tag" > "$DIR/.release"
+  rm -f "$DIR/.failed"
   echo "actualizado a $tag"
   exit 0
 fi
@@ -75,6 +92,11 @@ fi
 if [ -f "$PREV/gremio.db" ]; then
   rm -f "$DB-wal" "$DB-shm"
   install -m 0600 -o "$SVC_USER" -g "$SVC_USER" "$PREV/gremio.db" "$DB"
+  if [ -f "$PREV/gremio.db-wal" ]; then
+    install -m 0600 -o "$SVC_USER" -g "$SVC_USER" "$PREV/gremio.db-wal" "$DB-wal"
+  fi
 fi
+# Se marca al final: si el rollback falla a medias, la siguiente pasada lo repite en vez de omitir el tag.
+echo "$tag" > "$DIR/.failed"
 systemctl start gremio
 exit 1
