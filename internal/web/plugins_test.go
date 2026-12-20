@@ -6,7 +6,12 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/duv0-x/gremio/internal/dojo"
+	"github.com/duv0-x/gremio/internal/medals"
+	"github.com/duv0-x/gremio/internal/plugins"
 )
 
 // Sección Plugins del panel (ADR-012) con un Ollama propio falso: habilitar, probar, editar y deshabilitar.
@@ -147,5 +152,57 @@ func TestSinNotas(t *testing.T) {
 	}
 	if _, body := p.do("/panel", nil, true); strings.Contains(body, "Publicar una nota") {
 		t.Error("el panel no ofrece publicar notas")
+	}
+}
+
+// Habilitar GitHub con la identidad comprobada otorga Forjador sin esperar la revisión periódica de serve
+// (gremio#142), y probarlo después no la repite.
+func TestForjadorAlHabilitarGitHub(t *testing.T) {
+	var users, contributors atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /users/alice", func(w http.ResponseWriter, r *http.Request) {
+		users.Add(1)
+		fmt.Fprint(w, `{"login":"alice","blog":"https://gremio.ejemplo.org"}`)
+	})
+	mux.HandleFunc("GET /repos/duv0-x/gremio/contributors", func(w http.ResponseWriter, r *http.Request) {
+		contributors.Add(1)
+		fmt.Fprint(w, `[{"login":"duv0-x"},{"login":"alice"}]`)
+	})
+	gh := httptest.NewServer(mux)
+	defer gh.Close()
+
+	p := newPanelServer(t, fichaDoc)
+	pm := plugins.NewManager(p.st, plugins.GitHub{API: gh.URL, Instance: p.st.Read.GetInstance})
+	p.srv.plugins, p.srv.medals = pm, medals.New(p.st, p.srv.Dojo, pm)
+
+	forjador := func() int {
+		events, err := p.srv.Dojo.List(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, e := range events {
+			if e.Type == dojo.BadgeAwarded && e.Badge != nil && e.Badge.ID == medals.Forjador {
+				n++
+			}
+		}
+		return n
+	}
+	resp, _ := p.do("/panel/plugins/github", url.Values{"username": {"alice"}}, true)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("habilitar github: %d", resp.StatusCode)
+	}
+	p.srv.bg.Wait()
+	if n := forjador(); n != 1 {
+		t.Fatalf("Forjador tras habilitar GitHub: %d veces", n)
+	}
+	// Probar, ya con Forjador, no vuelve a consultar los contribuidores ni la otorga otra vez; y el panel no
+	// repite el chequeo de identidad que acaba de hacer: uno al habilitar y otro al probar.
+	if resp, _ := p.do("/panel/plugins/github/probar", url.Values{}, true); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("probar github: %d", resp.StatusCode)
+	}
+	p.srv.bg.Wait()
+	if n, u, c := forjador(), users.Load(), contributors.Load(); n != 1 || u != 2 || c != 1 {
+		t.Errorf("Forjador %d veces, %d chequeos de identidad, %d consultas de contribuidores; quería 1, 2 y 1", n, u, c)
 	}
 }

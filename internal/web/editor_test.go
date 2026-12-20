@@ -13,6 +13,8 @@ import (
 	"github.com/duv0-x/gremio/internal/dojo"
 	"github.com/duv0-x/gremio/internal/federation"
 	"github.com/duv0-x/gremio/internal/instance"
+	"github.com/duv0-x/gremio/internal/medals"
+	"github.com/duv0-x/gremio/internal/plugins"
 	"github.com/duv0-x/gremio/internal/profile"
 	"github.com/duv0-x/gremio/internal/store"
 )
@@ -55,12 +57,18 @@ func newPanelServer(t *testing.T, document string) *panelServer {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	srv := New(st, "1.2.3", nil, fed, dojo.NewLedger(st))
+	srv := newWebServer(st, nil, fed)
 	srv.Register(mux)
 	ts := httptest.NewServer(mux)
 	t.Cleanup(ts.Close)
 	return &panelServer{t: t, ts: ts, st: st, srv: srv, session: &http.Cookie{Name: sessionCookie, Value: session},
 		client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+}
+
+// newWebServer arma el Server como serve: un libro único y el Engine de medallas sobre él.
+func newWebServer(st *store.Store, mail Mailer, profiles Profiles) *Server {
+	ledger := dojo.NewLedger(st)
+	return New(st, "1.2.3", mail, profiles, ledger, medals.New(st, ledger, plugins.NewManager(st)))
 }
 
 // do hace la petición; con form != nil es un POST de formulario. Sin sesión si withSession es false.

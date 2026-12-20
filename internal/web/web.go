@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/duv0-x/gremio/internal/auth"
@@ -36,17 +37,19 @@ type Server struct {
 	// Dojo es el libro único de la instancia (ADR-013). Lo crea serve, que es donde se registran los suscriptores
 	// (medallas, actividad): un segundo NewLedger no les avisaría de lo que se agrega desde la web.
 	Dojo *dojo.Ledger
-	// medals solo lee las medallas ganadas; las otorga el Engine que serve suscribe al libro.
+	// medals es el Engine de serve, el mismo que se suscribe al libro: la ficha lee las medallas ganadas y el panel
+	// revisa las externas al habilitar GitHub sin otorgar dos veces (gremio#142).
 	medals *medals.Engine
+	// bg lleva el trabajo que el panel deja en segundo plano (la revisión de medallas externas); los tests lo esperan.
+	bg sync.WaitGroup
 }
 
-func New(st *store.Store, version string, mail Mailer, profiles Profiles, ledger *dojo.Ledger) *Server {
+func New(st *store.Store, version string, mail Mailer, profiles Profiles, ledger *dojo.Ledger, awards *medals.Engine) *Server {
 	if version == "" {
 		version = "dev"
 	}
-	pm := plugins.NewManager(st)
-	return &Server{st: st, version: version, auth: auth.New(st), mail: mail, profiles: profiles, plugins: pm, Dojo: ledger,
-		medals: medals.New(st, ledger, pm)}
+	return &Server{st: st, version: version, auth: auth.New(st), mail: mail, profiles: profiles, plugins: plugins.NewManager(st),
+		Dojo: ledger, medals: awards}
 }
 
 // Register agrega las rutas web al mux.
