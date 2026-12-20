@@ -9,6 +9,8 @@ tags: [dojo, scoring, retos, decay, credibility, ficha]
 
 # ADR-013: Dojo y puntaje de Entrenamiento
 
+> **Enmienda 2026-12-20:** la verificación por terceros (N4) y dojo-2 no están planeados. En la práctica el Entrenamiento llega hasta 80. Ver [Enmienda](#enmienda-2026-12-20-sin-n4-ni-dojo-2).
+
 ## Contexto
 
 El objetivo de Gremio es que quien recluta crea lo que ve. Hoy cada sub-atributo de la ficha ([ADR-010](ADR-010-ficha-de-jugador.md)) tiene un puntaje de 0 a 99 que **declara el dueño** y respalda con logros hechos en empresas donde trabajó. Un tercero difícilmente puede corroborarlo, y nada muestra si ese conocimiento sigue vigente.
@@ -85,7 +87,7 @@ La forma de verificar **no multiplica** la ganancia: **tapa el nivel que puede a
 |---|---|---|
 | Práctica propia | N2 (60) | Un reto que no es del catálogo revisado, **incluidos los generados por IA**, o un reto sin checks reproducibles. Que la propia instancia corra los checks es autoverificación |
 | Reproducible | N3 (80) | Un reto del **catálogo revisado** (§8), con la entrega fijada a un commit y checks públicos que cualquiera puede volver a correr con `gremio dojo verify` y obtener el mismo resultado |
-| Verificada por terceros | N4 (99) | Un reto del catálogo revisado cuyos checks corrió **y firmó alguien distinto del dueño**: una attestation de CI con identidad del workflow (Sigstore) o una instancia verificadora con su llave |
+| Verificada por terceros | N4 (99) | Un reto del catálogo revisado cuyos checks corrió **y firmó alguien distinto del dueño**: una attestation de CI con identidad del workflow (Sigstore) o una instancia verificadora con su llave. **No implementada** (enmienda 2026-12-20) |
 
 - **Sin verificación no hay ganancia.** Marcar "lo hice" no suma.
 - **Mientras no exista el catálogo revisado con checks reproducibles, nadie pasa de 60.** Es así a propósito, y la ficha lo dice.
@@ -104,7 +106,7 @@ valor(t)  = piso + (v₀ − piso) × 0.5 ^ (Δt / H)
 - "Sumó" quiere decir que el valor nuevo es mayor que el actual. Un reto que no suma no reinicia la curva, pero sí actualiza la **última práctica** que se muestra.
 - **Un ejemplo:** programación agéntica (volátil) en 84 queda en 54 al año y en 42 a los 2 años. Kubernetes core (media) en 90 queda en 74 al año. Administración Linux (estable) en 92 queda en 85 al año.
 - **Esperar a que decaiga nunca conviene:** el valor después de un reto crece con el valor de antes.
-- **Pendiente para dojo-2:** ganar el piso completo practicando de forma espaciada (en 4 trimestres distintos), para no premiar las ráfagas.
+- **Pendiente para dojo-2** (no planeado, enmienda 2026-12-20): ganar el piso completo practicando de forma espaciada (en 4 trimestres distintos), para no premiar las ráfagas.
 
 ### 6. Libro de eventos, aritmética exacta y recalculable
 
@@ -161,6 +163,15 @@ valor(t)  = piso + (v₀ − piso) × 0.5 ^ (Δt / H)
 - **El puntaje es una fórmula determinista definida por personas:** no es un sistema de IA que evalúa candidatos. Eso hay que preservarlo. Si un modelo de IA fijara niveles o revisara soluciones, Gremio quedaría en el Anexo III del AI Act (alto riesgo).
 - **Veracidad (Ley 1581 art. 4 d; RGPD 5.1 d):** se federa el libro y no el número.
 - **El decaimiento puede hacer visibles las pausas de carrera.** Por eso el texto es neutral, las fechas son aproximadas y lo declarado sigue siendo la señal principal. Ocultar la barra (todo o nada) queda para una versión posterior.
+
+## Enmienda 2026-12-20: sin N4 ni dojo-2
+
+El dueño descartó la verificación por terceros (gremio#143, cerrado como *not planned*) y no planea dojo-2. Con eso:
+
+- **Ninguna ejecución llega a `third-party`.** El tope real del Entrenamiento es **80** (N3, reproducible). Las reglas no cambian: la banda N4 y el nivel `dojo.ThirdParty` siguen en el código y en las reglas, sin forma de alcanzarse.
+- **Retomar N4** exige su propio diseño. El análisis de Sigstore (`actions/attest` + `sigstore-go`, trusted root, rate limits, forjas sin firma) quedó en gremio#143. La alternativa de una instancia verificadora necesitaría su propio ADR.
+- **dojo-2 queda fuera:** ni el piso con práctica espaciada (§5) ni la calibración con datos (Elo persona-ítem o Rasch). Los parámetros siguen siendo las hipótesis de dojo-1.
+- gremio#119 se cierra con dojo-1 completo (gremio#123–#127).
 
 ## Consecuencias positivas
 
