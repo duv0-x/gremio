@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/duv0-x/gremio/internal/dojo"
@@ -24,6 +25,9 @@ type Engine struct {
 	ledger  *dojo.Ledger
 	plugins *plugins.Manager
 	now     func() time.Time
+	// extMu serializa CheckExternal y AwardExternal: serve y el panel la corren a la vez, y sin él los dos verían Forjador sin
+	// otorgar y la agregarían dos veces al libro.
+	extMu sync.Mutex
 }
 
 func New(st *store.Store, ledger *dojo.Ledger, pm *plugins.Manager) *Engine {
@@ -88,16 +92,32 @@ func (en *Engine) context(ctx context.Context) (Context, error) {
 }
 
 // CheckExternal repite el chequeo de identidad de GitHub (el panel ve el resultado) y, si la identidad se
-// comprueba, otorga Forjador cuando el usuario figura entre los contribuidores de Repo.
+// comprueba, otorga Forjador cuando el usuario figura entre los contribuidores de Repo. Corre al arrancar y cada
+// ExternalEvery.
 func (en *Engine) CheckExternal(ctx context.Context) error {
+	return en.external(ctx, true)
+}
+
+// AwardExternal otorga Forjador como CheckExternal, pero sin repetir el chequeo de identidad: es para el panel,
+// que acaba de habilitar o probar con éxito el plugin GitHub (gremio#142). Así cada clic gasta una consulta
+// menos de la cuota de GitHub.
+func (en *Engine) AwardExternal(ctx context.Context) error {
+	return en.external(ctx, false)
+}
+
+func (en *Engine) external(ctx context.Context, recheck bool) error {
+	en.extMu.Lock()
+	defer en.extMu.Unlock()
 	cfg, err := en.plugins.Config(ctx, "github")
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	} else if err != nil {
 		return err
 	}
-	if _, err := en.plugins.Recheck(ctx, "github"); err != nil {
-		return nil // identidad sin comprobar: el estado del plugin ya guarda el error
+	if recheck {
+		if _, err := en.plugins.Recheck(ctx, "github"); err != nil {
+			return nil // identidad sin comprobar: el estado del plugin ya guarda el error
+		}
 	}
 	events, err := en.ledger.List(ctx)
 	if err != nil {

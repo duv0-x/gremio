@@ -1,9 +1,11 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/duv0-x/gremio/internal/plugins"
 )
@@ -131,6 +133,7 @@ func (s *Server) postPluginForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slog.Info("plugin habilitado", "plugin", st.Info.ID)
+	s.checkExternal(r, st.Info.ID)
 	http.Redirect(w, r, "/panel/plugins?ok=habilitado&p="+st.Info.ID, http.StatusSeeOther)
 }
 
@@ -147,9 +150,11 @@ func (s *Server) postPluginCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// El resultado, bueno o malo, queda en el estado del plugin y se ve en su tarjeta.
-	if _, err := s.plugins.Recheck(r.Context(), st.Info.ID); err != nil && errors.Is(err, plugins.ErrNotFound) {
+	if _, err := s.plugins.Recheck(r.Context(), st.Info.ID); errors.Is(err, plugins.ErrNotFound) {
 		http.NotFound(w, r)
 		return
+	} else if err == nil {
+		s.checkExternal(r, st.Info.ID)
 	}
 	http.Redirect(w, r, "/panel/plugins?ok=probado&p="+st.Info.ID, http.StatusSeeOther)
 }
@@ -184,4 +189,22 @@ func (s *Server) postPluginDisable(w http.ResponseWriter, r *http.Request) {
 	}
 	slog.Info("plugin deshabilitado", "plugin", st.Info.ID)
 	http.Redirect(w, r, "/panel/plugins?ok=deshabilitado&p="+st.Info.ID, http.StatusSeeOther)
+}
+
+// externalTimeout acota la revisión de las medallas externas que dispara el panel.
+const externalTimeout = 30 * time.Second
+
+// checkExternal otorga las medallas externas en segundo plano cuando el plugin GitHub acaba de quedar con la
+// identidad comprobada, para no esperar a la revisión periódica de serve (gremio#142). El redirect no la espera.
+func (s *Server) checkExternal(r *http.Request, id string) {
+	if id != "github" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), externalTimeout)
+	s.bg.Go(func() {
+		defer cancel()
+		if err := s.medals.AwardExternal(ctx); err != nil {
+			slog.Warn("medallas: no se pudieron revisar las externas", "err", err)
+		}
+	})
 }
