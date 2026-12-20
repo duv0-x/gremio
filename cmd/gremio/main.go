@@ -159,7 +159,9 @@ func serve(ctx context.Context, args []string) error {
 
 	// Un solo libro del dojo para toda la instancia: los suscriptores (medallas, actividad) se registran sobre este.
 	ledger := dojo.NewLedger(st)
-	ledger.Subscribe(activity.Subscriber(fed, ledger, inst.Host.String+"/@"+inst.Username))
+	// Actividad (ADR-014): publica cada evento al entrar y reintenta, al arrancar y periódicamente, lo que no se federó.
+	act := activity.New(fed, ledger, inst.Host.String+"/@"+inst.Username)
+	ledger.Subscribe(act.Subscriber())
 	// Medallas (ADR-015): las del dojo después de cada reto terminado; las externas al arrancar y periódicamente.
 	awards := medals.New(st, ledger, plugins.NewManager(st))
 	awards.Subscribe()
@@ -187,6 +189,7 @@ func serve(ctx context.Context, args []string) error {
 
 	go fed.RunDeliveries(ctx)
 	go awards.Run(ctx)
+	go act.Run(ctx)
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
 	slog.Info("escuchando", "addr", *addr, "actor", inst.Host.String+"/users/"+inst.Username,

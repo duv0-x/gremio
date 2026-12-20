@@ -2,6 +2,7 @@ package activity
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -11,19 +12,50 @@ import (
 	"github.com/duv0-x/gremio/internal/store"
 )
 
+// fakePub guarda los Notes como federation.Server: publicar o retirar dos veces el mismo hash no hace nada.
+// Con down, todo falla, como una base ocupada.
 type fakePub struct {
 	published []federation.Event
 	retracted [][3]string
+	notes     map[string]bool
+	down      bool   // todo falla, como una base ocupada
+	failHash  string // solo falla la publicación de este evento
 }
 
+var errDown = errors.New("base ocupada")
+
 func (f *fakePub) PublishEvent(_ context.Context, e federation.Event) (int, error) {
+	if f.down || e.Hash == f.failHash {
+		return 0, errDown
+	}
+	if f.notes[e.Hash] {
+		return 0, nil
+	}
+	if f.notes == nil {
+		f.notes = map[string]bool{}
+	}
+	f.notes[e.Hash] = true
 	f.published = append(f.published, e)
 	return 1, nil
 }
 
 func (f *fakePub) RetractEvent(_ context.Context, hash, rules, head string) (int, error) {
+	if f.down {
+		return 0, errDown
+	}
+	if !f.notes[hash] {
+		return 0, nil
+	}
+	delete(f.notes, hash)
 	f.retracted = append(f.retracted, [3]string{hash, rules, head})
 	return 1, nil
+}
+
+func (f *fakePub) HasEventNote(_ context.Context, hash string) (bool, error) {
+	if f.down {
+		return false, errDown
+	}
+	return f.notes[hash], nil
 }
 
 const profileURL = "https://gremio.ejemplo.org/@alice"
@@ -37,7 +69,7 @@ func TestEventosDelLibroLleganAActividad(t *testing.T) {
 	defer st.Close()
 	l := dojo.NewLedger(st)
 	pub := &fakePub{}
-	l.Subscribe(Subscriber(pub, l, profileURL))
+	l.Subscribe(New(pub, l, profileURL).Subscriber())
 
 	day := time.Date(2026, 11, 7, 10, 30, 0, 0, time.UTC)
 	exec := "https://gremio.ejemplo.org/@alice/retos/k8s-operator/1"
@@ -110,5 +142,61 @@ func TestNoteSinRespaldoOSinSumar(t *testing.T) {
 	n, err := Note([]dojo.Event{first, second}, second, profileURL)
 	if err != nil || n.Text != "Terminó el reto «Propio» (N2, práctica propia), sin sumar Entrenamiento." || n.Ref != second.URL {
 		t.Errorf("sin sumar = %q (ref %s), %v", n.Text, n.Ref, err)
+	}
+}
+
+func TestReconcileFederaLoQueElSuscriptorNoPudo(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	l := dojo.NewLedger(st)
+	pub := &fakePub{}
+	a := New(pub, l, profileURL)
+	l.Subscribe(a.Subscriber())
+
+	day := time.Date(2026, 11, 7, 10, 30, 0, 0, time.UTC)
+	started, err := l.Append(ctx, dojo.Event{Type: dojo.ChallengeStarted, At: day, Challenge: "catalog:k8s-operator",
+		Title: "Desplegar un operador", Level: dojo.N3, URL: "https://gremio.ejemplo.org/retos/k8s-operator/1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub.down = true // el suscriptor falla: el evento queda en el libro sin Note
+	medal, err := l.Append(ctx, dojo.Event{Type: dojo.BadgeAwarded, At: day.Add(time.Hour), Badge: &dojo.Badge{ID: "cinturon-blanco"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := l.Retire(ctx, started.Hash, day.Add(2*time.Hour)) // y su Note sigue publicado
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pub.published) != 1 || len(pub.retracted) != 0 {
+		t.Fatalf("antes de reconciliar: publicados %d, retirados %d", len(pub.published), len(pub.retracted))
+	}
+	if err := a.Reconcile(ctx); !errors.Is(err, errDown) {
+		t.Fatalf("con la base caída, Reconcile = %v", err)
+	}
+
+	// Un evento que sigue fallando no frena a los demás.
+	pub.down, pub.failHash = false, medal.Hash
+	if err := a.Reconcile(ctx); !errors.Is(err, errDown) || len(pub.retracted) != 1 {
+		t.Fatalf("con la medalla fallando, Reconcile = %v y retirados %v", err, pub.retracted)
+	}
+	pub.failHash = ""
+	if err := a.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(pub.published) != 2 || pub.published[1].Hash != medal.Hash || pub.published[1].Head != medal.Hash || !pub.published[1].At.Equal(medal.At) {
+		t.Errorf("publicados = %+v", pub.published)
+	}
+	if len(pub.retracted) != 1 || pub.retracted[0] != [3]string{started.Hash, dojo.Rules, r.Hash} {
+		t.Errorf("retirados = %v", pub.retracted)
+	}
+	// Ya retirado, un evento que llega tarde al suscriptor no se vuelve a publicar.
+	a.Subscriber()(ctx, started)
+	if err := a.Reconcile(ctx); err != nil || len(pub.published) != 2 || len(pub.retracted) != 1 {
+		t.Errorf("una segunda pasada no hace nada: publicados %d, retirados %d, %v", len(pub.published), len(pub.retracted), err)
 	}
 }
