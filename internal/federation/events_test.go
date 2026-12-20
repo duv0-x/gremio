@@ -36,8 +36,14 @@ func TestEventoSePublicaConPropiedadesDeGremioYSeRetira(t *testing.T) {
 		Hash: "abc123", Type: "challengeCompleted", Ref: "https://alice.example/retos/k8s/1", Rules: "dojo-1",
 		Head: "abc123", Text: "Terminó el reto <Operador> (N3, reproducible): +7 en Kubernetes.", At: at,
 	}
+	if has, err := a.HasEventNote(ctx, "abc123"); err != nil || has {
+		t.Fatalf("HasEventNote antes de publicar = %v, %v", has, err)
+	}
 	if queued, err := a.PublishEvent(ctx, e); err != nil || queued != 1 {
 		t.Fatalf("PublishEvent = %d, %v", queued, err)
+	}
+	if has, err := a.HasEventNote(ctx, "abc123"); err != nil || !has {
+		t.Fatalf("HasEventNote después de publicar = %v, %v", has, err)
 	}
 	if queued, err := a.PublishEvent(ctx, e); err != nil || queued != 0 {
 		t.Fatalf("publicar dos veces el mismo evento = %d, %v; no debe encolar de nuevo", queued, err)
@@ -80,6 +86,9 @@ func TestEventoSePublicaConPropiedadesDeGremioYSeRetira(t *testing.T) {
 	del := a.pending(t)
 	if del["type"] != "Delete" || del["object"] != id || del["gremio:event"] != "retired" || del["gremio:head"] != "def456" {
 		t.Errorf("Delete = %v", del)
+	}
+	if has, _ := a.HasEventNote(ctx, "abc123"); has {
+		t.Error("HasEventNote de un Note retirado")
 	}
 	if has, _ := a.st.Read.HasEventNotes(ctx); has {
 		t.Error("el Note retirado sigue guardado")

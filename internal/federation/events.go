@@ -2,6 +2,7 @@ package federation
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -95,6 +96,15 @@ func (s *Server) RetractEvent(ctx context.Context, hash, rules, head string) (in
 	}
 	s.wake()
 	return queued, nil
+}
+
+// HasEventNote dice si el evento con ese hash tiene su Note publicado.
+func (s *Server) HasEventNote(ctx context.Context, hash string) (bool, error) {
+	_, err := s.st.Read.GetNote(ctx, s.eventNoteID(hash))
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func (s *Server) eventNoteID(hash string) string { return s.inst.Host.String + "/notes/" + hash }
